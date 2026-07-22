@@ -111,3 +111,30 @@
                message: e,
                sentAtMs: n.sentAtMs,
                hostId: h,
+--- a/webview/assets/local-conversation-thread-D5wniwTZ.js
++++ b/webview/assets/local-conversation-thread-D5wniwTZ.js
+@@ -14253,8 +14253,9 @@
+             return t.type === `user-message`
+               ? [
+                   {
+                     getPreview: () => ({
++                      messageId: t.messageId,
+                       outputs: r,
+                       response: c.get(n) ?? ``,
+                     }),
+                     id: ra(e.turnSearchKey, `${n}:user`),
+--- a/webview/assets/thread-user-message-navigation-rail-CxqYfUAo.js
++++ b/webview/assets/thread-user-message-navigation-rail-CxqYfUAo.js
+@@ -193,6 +193,12 @@
+         "data-thread-user-message-navigation-tooltip-preview": !0,
+         className: `w-80 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl bg-token-dropdown-background/95 p-2 text-sm leading-5 text-token-foreground shadow-xl-spread ring-[0.5px] ring-token-border backdrop-blur-sm`,
+         children: [
+           l,
++          i.messageId == null
++            ? null
++            : (0, Z.jsx)(`codex-web-message-author`, {
++                "message-id": i.messageId,
++                variant: `preview`,
++              }),
+           a.length > 0
+             ? (0, Z.jsx)(`div`, {

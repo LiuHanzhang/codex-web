@@ -20,13 +20,16 @@ function renderAuthor(
   }
 
   element.style.display = "flex";
-  element.className =
-    "mb-0.5 max-w-[77%] items-center justify-end gap-1.5 px-1 text-xs text-token-description-foreground";
-  element.title = author.display_name
+  const labelText = author.display_name
     ? `${author.display_name} · @${author.username}`
     : `@${author.username}`;
+  const isPreview = element.getAttribute("variant") === "preview";
+  element.className = isPreview
+    ? "mt-1 w-full items-center justify-end px-0.5 text-right text-[11px] leading-4 text-token-description-foreground"
+    : "mb-0.5 max-w-[77%] items-center justify-end gap-1.5 px-1 text-xs text-token-description-foreground";
+  element.title = labelText;
 
-  if (author.avatar_url) {
+  if (!isPreview && author.avatar_url) {
     const avatar = document.createElement("img");
     avatar.alt = "";
     avatar.className = "size-4 shrink-0 rounded-full object-cover";
@@ -37,10 +40,8 @@ function renderAuthor(
   }
 
   const label = document.createElement("span");
-  label.className = "max-w-64 truncate";
-  label.textContent = author.display_name
-    ? `${author.display_name} · @${author.username}`
-    : `@${author.username}`;
+  label.className = isPreview ? "max-w-full truncate" : "max-w-64 truncate";
+  label.textContent = labelText;
   element.append(label);
 }
 
@@ -65,7 +66,7 @@ export function bindMessageAuthorElement(
 }
 
 class CodexWebMessageAuthorElement extends HTMLElement {
-  static readonly observedAttributes = ["message-id"];
+  static readonly observedAttributes = ["message-id", "variant"];
   private cleanup: (() => void) | null = null;
 
   connectedCallback(): void {

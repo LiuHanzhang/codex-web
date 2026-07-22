@@ -66,6 +66,32 @@ describe("message author element", () => {
     unbind();
   });
 
+  it("renders the preview variant as right-aligned small text without an avatar", async () => {
+    const element = document.createElement("codex-web-message-author");
+    element.setAttribute("variant", "preview");
+    document.body.append(element);
+    const service = {
+      get: vi.fn(async () =>
+        author({
+          display_name: "Alice Smith",
+          avatar_url: "https://example.com/alice.png",
+        }),
+      ),
+      subscribe: vi.fn(() => () => undefined),
+    };
+    const unbind = bindMessageAuthorElement(element, "message-1", service);
+    await flush();
+    expect(element.textContent).toBe("Alice Smith · @alice");
+    expect(element.className).toContain("w-full");
+    expect(element.className).toContain("text-right");
+    expect(element.className).toContain("text-[11px]");
+    expect(element.className).toContain(
+      "text-token-description-foreground",
+    );
+    expect(element.querySelector("img")).toBeNull();
+    unbind();
+  });
+
   it("reacts to profile updates and unsubscribes on cleanup", async () => {
     const element = document.createElement("codex-web-message-author");
     document.body.append(element);
