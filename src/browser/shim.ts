@@ -10,6 +10,13 @@ import {
   openSelectWorkspaceRootDialog,
   type WorkspaceDirectoryEntries,
 } from "./workspace-root-dialog";
+import { identityController, type UserProfile } from "./identity";
+import { mountIdentityLauncher } from "./identity-launcher";
+import {
+  messageAuthorsService,
+  type MessageAuthor,
+} from "./message-authors";
+import { registerMessageAuthorElement } from "./message-author-renderer";
 
 type IpcListener = (event: unknown, ...args: unknown[]) => void;
 
@@ -19,6 +26,7 @@ type RendererToMainMessage =
       requestId: string;
       channel: string;
       args: unknown[];
+      username?: string;
     }
   | {
       type: "ipc-renderer-send";
@@ -61,6 +69,14 @@ type MainToRendererMessage =
       requestId: string;
       ok: false;
       errorMessage: string;
+    }
+  | {
+      type: "message-author-updated";
+      messageId: string;
+    }
+  | {
+      type: "profile-updated";
+      username: string;
     };
 
 const RECONNECT_DELAY_MS = 1_000;
@@ -107,6 +123,19 @@ type ElectronShimState = {
   services?: {
     appInfo?: {
       get: () => Promise<ElectronAppInfo>;
+    };
+    identity?: {
+      getCurrent: () => UserProfile | null;
+      openProfileDialog: () => Promise<void>;
+      subscribe: (listener: (profile: UserProfile | null) => void) => () => void;
+    };
+    messageAuthors?: {
+      get: (messageId: string) => Promise<MessageAuthor | null>;
+      getCached: (messageId: string) => MessageAuthor | null | undefined;
+      subscribe: (
+        messageId: string,
+        listener: (author: MessageAuthor | null) => void,
+      ) => () => void;
     };
     workspaceFiles?: ElectronWorkspaceFiles;
     requestUserInputAutoResolution?: {
@@ -180,6 +209,17 @@ export function emitRendererEvent(channel: string, args: unknown[]): void {
 }
 
 function handleIncomingMessage(message: MainToRendererMessage): void {
+  if (message.type === "message-author-updated") {
+    messageAuthorsService.invalidateMessage(message.messageId);
+    return;
+  }
+
+  if (message.type === "profile-updated") {
+    messageAuthorsService.invalidateProfile(message.username);
+    void identityController.refreshProfile(message.username);
+    return;
+  }
+
   if (message.type === "ipc-main-event") {
     emitRendererEvent(message.channel, message.args);
     return;
@@ -286,6 +326,7 @@ function invokeMain(channel: string, args: unknown[]): Promise<unknown> {
       requestId,
       channel,
       args,
+      username: identityController.getCurrentUsername() ?? undefined,
     });
   });
 }
@@ -390,6 +431,17 @@ electronShim.services = {
       systemVersion: null,
       version: __CODEX_APP_VERSION__,
     }),
+  },
+  identity: {
+    getCurrent: () => identityController.getCurrentProfile(),
+    openProfileDialog: () => identityController.openProfileDialog(),
+    subscribe: (listener) => identityController.subscribe(listener),
+  },
+  messageAuthors: {
+    get: (messageId) => messageAuthorsService.get(messageId),
+    getCached: (messageId) => messageAuthorsService.getCached(messageId),
+    subscribe: (messageId, listener) =>
+      messageAuthorsService.subscribe(messageId, listener),
   },
   workspaceFiles: electronShim.services?.workspaceFiles ?? {},
   requestUserInputAutoResolution: {
@@ -553,6 +605,11 @@ export const ipcRenderer = {
 };
 
 ensureSocket();
+void mountIdentityLauncher();
+registerMessageAuthorElement();
+void identityController.initialize().catch((error) => {
+  console.error("[identity] failed to initialize", error);
+});
 
 export const contextBridge = {
   exposeInMainWorld(_key: string, _api: unknown): void {

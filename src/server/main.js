@@ -15,6 +15,9 @@ const multipart_1 = __importDefault(require("@fastify/multipart"));
 const static_1 = __importDefault(require("@fastify/static"));
 const module_1 = require("./module");
 const glob_1 = require("glob");
+const identity_store_1 = require("./identity-store");
+const identity_routes_1 = require("./identity-routes");
+const message_attribution_1 = require("./message-attribution");
 function workspaceDirectoryEntryTypeRank(entry) {
     return entry.type === "directory" ? 0 : 1;
 }
@@ -138,6 +141,10 @@ async function startIpcBridgeServer(options) {
     const app = (0, fastify_1.default)({ logger: false });
     const websocketServer = new ws_1.WebSocketServer({ noServer: true });
     const sockets = new Set();
+    const identityStore = new identity_store_1.IdentityStore();
+    app.addHook("onClose", async () => {
+        identityStore.close();
+    });
     await app.register(multipart_1.default, {
         limits: {
             fileSize: Infinity,
@@ -161,6 +168,15 @@ async function startIpcBridgeServer(options) {
             }
         })());
         return reply.send({ files });
+    });
+    (0, identity_routes_1.registerIdentityRoutes)(app, {
+        identityStore,
+        onProfileUpdated(username) {
+            bridgeState.broadcastToRenderer?.({
+                type: "profile-updated",
+                username,
+            });
+        },
     });
     await app.register(static_1.default, {
         root: "/",
@@ -249,7 +265,26 @@ async function startIpcBridgeServer(options) {
                 return;
             }
             if (message.type === "ipc-renderer-invoke") {
-                const { channel, requestId, args } = message;
+                const { channel, requestId, args, username } = message;
+                if (username) {
+                    try {
+                        const attribution = (0, message_attribution_1.extractMessageAttribution)(channel, args);
+                        if (attribution &&
+                            identityStore.recordMessageAuthor({
+                                messageId: attribution.messageId,
+                                threadId: attribution.threadId,
+                                username,
+                            })) {
+                            bridgeState.broadcastToRenderer?.({
+                                type: "message-author-updated",
+                                messageId: attribution.messageId,
+                            });
+                        }
+                    }
+                    catch (error) {
+                        console.error("[identity] failed to record message attribution", error);
+                    }
+                }
                 Promise.resolve(bridgeState.handleRendererInvoke?.(channel, args) ??
                     Promise.reject(new Error(`[ipc-bridge] no ipcMain.handle for channel ${channel}`)))
                     .then((result) => {

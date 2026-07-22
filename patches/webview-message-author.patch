@@ -1,0 +1,113 @@
+--- a/webview/assets/app-initial~app-main~hotkey-window-thread-page~thread-app-shell-chrome~header~remote-conver~h59fr3q5-Cm3GYhJA.js
++++ b/webview/assets/app-initial~app-main~hotkey-window-thread-page~thread-app-shell-chrome~header~remote-conver~h59fr3q5-Cm3GYhJA.js
+@@ -59339,6 +59339,7 @@
+   commentAttachments: n = [],
+   sentAtMs: r,
+   normalizeRestrictedImageDisplayPlaceholders: i = !1,
++  messageId: codexWebMessageId,
+ }) {
+   if (!e || e.length === 0)
+     return { compareKey: { rawText: ``, imageCount: 0 }, item: null };
+@@ -59385,6 +59386,7 @@
+       compareKey: { rawText: c, imageCount: s },
+       item: {
+         type: `user-message`,
++        messageId: codexWebMessageId ?? void 0,
+         message: j,
+         sentAtMs: r,
+         commentCount: C.length,
+@@ -88102,6 +88104,12 @@
+       commentAttachments: e.params?.commentAttachments ?? [],
+       normalizeRestrictedImageDisplayPlaceholders: !1,
+       sentAtMs: s,
++      messageId:
++        e.params?.clientUserMessageId ??
++        Fet(e.items.find((item) => item?.type === `userMessage`) ?? {}) ??
++        e.items.find((item) => item?.type === `steeringUserMessage`)
++          ?.clientUserMessageId ??
++        T6(e),
+     }).item;
+   f &&
+     get(
+@@ -88485,6 +88493,7 @@
+             commentAttachments: n.commentAttachments ?? [],
+             normalizeRestrictedImageDisplayPlaceholders: !1,
+             sentAtMs: !i && a.length === 0 ? s : null,
++            messageId: Fet(n) ?? n.id,
+           }).item;
+           if (r != null) {
+             let o = Pet(e.items, t, n, {
+@@ -88509,6 +88518,7 @@
+             commentAttachments: n.restoreMessage.context.commentAttachments,
+             normalizeRestrictedImageDisplayPlaceholders: !1,
+             sentAtMs: n.restoreMessage.createdAt,
++            messageId: n.clientUserMessageId ?? n.restoreMessage.id,
+           }).item;
+           e != null &&
+             get(a, { ...e, steeringStatus: n.status }, n.input, vet(n.id));
+--- a/webview/assets/app-initial~app-main~onboarding-page~hotkey-window-thread-page~quick-chat-window-page~chatg~k0ede4gb-BfuFOm2j.js
++++ b/webview/assets/app-initial~app-main~onboarding-page~hotkey-window-thread-page~quick-chat-window-page~chatg~k0ede4gb-BfuFOm2j.js
+@@ -246929,7 +246929,7 @@
+       (v6 = J()));
+   });
+ function gDn(e) {
+-  let t = (0, _Dn.c)(102),
++  let t = (0, _Dn.c)(103),
+     {
+       message: n,
+       sentAtMs: r,
+@@ -246951,6 +246951,7 @@
+       turnId: b,
+       cwd: x,
+       hostId: S,
++      messageId: codexWebMessageId,
+     } = e,
+     C = a === void 0 ? !1 : a,
+     w = o === void 0 ? !1 : o,
+@@ -247452,16 +247453,29 @@
+     : (Me = t[97]);
+   let Ne;
+   return (
+-    t[98] !== xe || t[99] !== Se || t[100] !== Me
++    t[98] !== codexWebMessageId ||
++    t[99] !== xe ||
++    t[100] !== Se ||
++    t[101] !== Me
+       ? ((Ne = (0, b6.jsxs)(`div`, {
+           className: `group flex w-full flex-col items-end justify-end gap-1`,
+-          children: [xe, Se, Me],
++          children: [
++            codexWebMessageId == null
++              ? null
++              : (0, b6.jsx)(`codex-web-message-author`, {
++                  "message-id": codexWebMessageId,
++                }),
++            xe,
++            Se,
++            Me,
++          ],
+         })),
+-        (t[98] = xe),
+-        (t[99] = Se),
+-        (t[100] = Me),
+-        (t[101] = Ne))
+-      : (Ne = t[101]),
++        (t[98] = codexWebMessageId),
++        (t[99] = xe),
++        (t[100] = Se),
++        (t[101] = Me),
++        (t[102] = Ne))
++      : (Ne = t[102]),
+     Ne
+   );
+ }
+--- a/webview/assets/app-initial~app-main~onboarding-page~hotkey-window-thread-page~editor-diff-page~thread-app-~g4rafana-CxARb6bs.js
++++ b/webview/assets/app-initial~app-main~onboarding-page~hotkey-window-thread-page~editor-diff-page~thread-app-~g4rafana-CxARb6bs.js
+@@ -13924,6 +13924,7 @@
+         ? ((v =
+             f &&
+             (0, Z.jsx)(co, {
++              messageId: n.messageId,
+               message: e,
+               sentAtMs: n.sentAtMs,
+               hostId: h,

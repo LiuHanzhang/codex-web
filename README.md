@@ -40,6 +40,31 @@ nix run github:0xcaff/codex-web
 
 then open <http://127.0.0.1:8214> in a browser.
 
+### shared user identity
+
+on the first visit, each browser must choose a unique `username`. a
+`display_name` and an `avatar_url` are optional. the current identity can be
+edited or switched later from the identity chip in the lower-left corner.
+
+new user messages are attributed to the identity selected in the browser that
+sent them. the author is shown above the message when that attribution exists;
+older messages and messages without attribution keep the original codex UI.
+switching identity only affects messages sent afterward.
+
+profiles and message attribution are stored in sqlite at
+`~/.codex-web/codex-web.sqlite`. set `CODEX_WEB_DATA_DIR` to keep the database
+somewhere else:
+
+```bash
+CODEX_WEB_DATA_DIR=/var/lib/codex-web codex-web --host 0.0.0.0
+```
+
+back up the sqlite database together with any other persistent codex-web data.
+stop codex-web before copying the database file, or use sqlite's online backup
+command, so an active WAL file is included consistently. the identity feature
+is for distinguishing trusted coworkers in a shared instance; it is not
+authentication and a browser can select any username.
+
 ### sign in
 
 ensure the codex cli on the host machine is signed in before starting the
