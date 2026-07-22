@@ -72,6 +72,9 @@ function getIpcMainBridgeState(): IpcMainBridgeState {
 }
 
 function log(method: string, args: unknown[]): void {
+  if (process.env.CODEX_WEB_QUIET === "1") {
+    return;
+  }
   console.log(`[electron-main-stub] ${method}`, args);
 }
 

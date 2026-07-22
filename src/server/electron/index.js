@@ -9,6 +9,9 @@ function getIpcMainBridgeState() {
     return globals.__codexElectronIpcBridge;
 }
 function log(method, args) {
+    if (process.env.CODEX_WEB_QUIET === "1") {
+        return;
+    }
     console.log(`[electron-main-stub] ${method}`, args);
 }
 function isRecord(value) {
