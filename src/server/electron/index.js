@@ -11,6 +11,9 @@ function getIpcMainBridgeState() {
 function log(method, args) {
     console.log(`[electron-main-stub] ${method}`, args);
 }
+function isRecord(value) {
+    return typeof value === "object" && value !== null;
+}
 function createDeepStub(pathLabel) {
     const fn = (...args) => {
         log(`${pathLabel}()`, args);
@@ -293,8 +296,8 @@ class BrowserWindow {
             },
             getURL: () => {
                 log(`BrowserWindow#${this.id}.webContents.getURL`, []);
-                return String(this.webContents.mainFrame
-                    ?.url ?? "");
+                return String(this.webContents.mainFrame?.url ??
+                    "");
             },
             isDestroyed: () => this.destroyed,
             loadURL: async (url) => {
@@ -327,9 +330,7 @@ class BrowserWindow {
                 return createDeepStub(`BrowserWindow#${this.id}.webContents.${String(prop)}`);
             },
         });
-        BrowserWindow.allWindows.push(this);
-        BrowserWindow.focusedWindow = this;
-        return new Proxy(this, {
+        const browserWindow = new Proxy(this, {
             get: (target, prop) => {
                 if (prop in target) {
                     return target[prop];
@@ -337,6 +338,9 @@ class BrowserWindow {
                 return createDeepStub(`BrowserWindow#${target.id}.${String(prop)}`);
             },
         });
+        BrowserWindow.allWindows.push(browserWindow);
+        BrowserWindow.focusedWindow = browserWindow;
+        return browserWindow;
     }
     static getAllWindows() {
         log("BrowserWindow.getAllWindows", []);
@@ -344,11 +348,22 @@ class BrowserWindow {
     }
     static getFocusedWindow() {
         log("BrowserWindow.getFocusedWindow", []);
-        if (BrowserWindow.focusedWindow &&
-            !BrowserWindow.focusedWindow.destroyed) {
+        if (BrowserWindow.focusedWindow && !BrowserWindow.focusedWindow.destroyed) {
             return BrowserWindow.focusedWindow;
         }
-        return BrowserWindow.getAllWindows()[0] ?? null;
+        return null;
+    }
+    static setBrowserFocused(focused) {
+        const previousWindow = BrowserWindow.getFocusedWindow();
+        const nextWindow = focused
+            ? (BrowserWindow.getAllWindows()[0] ?? null)
+            : null;
+        if (previousWindow === nextWindow) {
+            return;
+        }
+        BrowserWindow.focusedWindow = nextWindow;
+        previousWindow?.emitter.emit("blur");
+        nextWindow?.emitter.emit("focus");
     }
     static fromWebContents(webContents) {
         log("BrowserWindow.fromWebContents", [webContents]);
@@ -429,11 +444,19 @@ class BrowserWindow {
     }
     focus() {
         log(`BrowserWindow#${this.id}.focus`, []);
+        const previousWindow = BrowserWindow.getFocusedWindow();
+        if (previousWindow === this) {
+            return;
+        }
         BrowserWindow.focusedWindow = this;
+        previousWindow?.emitter.emit("blur");
         this.emitter.emit("focus");
     }
 }
 exports.BrowserWindow = BrowserWindow;
+getIpcMainBridgeState().setBrowserWindowFocused = (focused) => {
+    BrowserWindow.setBrowserFocused(focused);
+};
 class WebContentsView {
     constructor(...args) {
         log("new WebContentsView", args);
@@ -538,14 +561,73 @@ class Tray {
 }
 exports.Tray = Tray;
 class Notification {
+    static nextId = 1;
+    static activeNotifications = new Map();
+    static isSupported() {
+        return true;
+    }
+    id;
+    options;
+    emitter;
+    closed = false;
     constructor(...args) {
         log("new Notification", args);
+        this.id = `browser-notification-${Notification.nextId++}`;
+        this.options = isRecord(args[0]) ? args[0] : {};
+        this.emitter = createEmitterStub(`Notification#${this.id}`);
     }
     show() {
         log("Notification.show", []);
+        if (this.closed) {
+            return;
+        }
+        Notification.activeNotifications.set(this.id, this);
+        const shown = getIpcMainBridgeState().showBrowserNotification?.({
+            id: this.id,
+            title: typeof this.options.title === "string" ? this.options.title : "Codex",
+            body: typeof this.options.body === "string" ? this.options.body : "",
+            requireInteraction: this.options.timeoutType === "never",
+            silent: this.options.silent === true,
+        }) ?? false;
+        if (!shown) {
+            queueMicrotask(() => this.finishClose());
+        }
+    }
+    close() {
+        log("Notification.close", []);
+        if (this.closed) {
+            return;
+        }
+        getIpcMainBridgeState().closeBrowserNotification?.(this.id);
+        this.finishClose();
+    }
+    on(event, listener) {
+        return this.emitter.on(event, listener);
+    }
+    finishClose() {
+        if (this.closed) {
+            return;
+        }
+        this.closed = true;
+        Notification.activeNotifications.delete(this.id);
+        this.emitter.emit("close");
+    }
+    static handleBrowserAction(notificationId, action) {
+        const notification = Notification.activeNotifications.get(notificationId);
+        if (!notification || notification.closed) {
+            return;
+        }
+        if (action === "click") {
+            notification.emitter.emit("click");
+            return;
+        }
+        notification.finishClose();
     }
 }
 exports.Notification = Notification;
+getIpcMainBridgeState().handleBrowserNotificationAction = (notificationId, action) => {
+    Notification.handleBrowserAction(notificationId, action);
+};
 const dialog = {
     async showMessageBox(...args) {
         log("dialog.showMessageBox", args);

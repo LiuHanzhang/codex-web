@@ -7,6 +7,7 @@ declare global {
 }
 
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +25,16 @@ import { extractMessageAttribution } from "./message-attribution";
 type ServerOptions = {
   host: string;
   port: number;
+};
+
+type BrowserNotificationAction = "click" | "close";
+
+type BrowserNotificationMessage = {
+  id: string;
+  title: string;
+  body: string;
+  requireInteraction: boolean;
+  silent: boolean;
 };
 
 type RendererToMainMessage =
@@ -46,6 +57,15 @@ type RendererToMainMessage =
       requestId: string;
       directoryPath: string | null;
       directoriesOnly: boolean;
+    }
+  | {
+      type: "browser-notification-action";
+      notificationId: string;
+      action: BrowserNotificationAction;
+    }
+  | {
+      type: "browser-window-focus-changed";
+      focused: boolean;
     };
 
 type MainToRendererMessage =
@@ -85,6 +105,14 @@ type MainToRendererMessage =
   | {
       type: "profile-updated";
       username: string;
+    }
+  | {
+      type: "browser-notification-show";
+      notification: BrowserNotificationMessage;
+    }
+  | {
+      type: "browser-notification-close";
+      notificationId: string;
     };
 
 type WorkspaceDirectoryEntry = {
@@ -126,8 +154,17 @@ function compareWorkspaceDirectoryEntries(
 
 type IpcMainBridgeState = {
   broadcastToRenderer?: (message: MainToRendererMessage) => void;
+  closeBrowserNotification?: (notificationId: string) => void;
+  handleBrowserNotificationAction?: (
+    notificationId: string,
+    action: BrowserNotificationAction,
+  ) => void;
   handleRendererInvoke?: (channel: string, args: unknown[]) => Promise<unknown>;
   handleRendererSend?: (channel: string, args: unknown[]) => void;
+  setBrowserWindowFocused?: (focused: boolean) => void;
+  showBrowserNotification?: (
+    notification: BrowserNotificationMessage,
+  ) => boolean;
 };
 
 function printUsage(): void {
@@ -268,12 +305,29 @@ function ensureElectronLikeProcessContext(): void {
   processWithElectronFields.type ??= "browser";
 }
 
-async function startIpcBridgeServer(options: ServerOptions): Promise<void> {
+async function startIpcBridgeServer(
+  options: ServerOptions,
+): Promise<() => Promise<void>> {
   const bridgeState = getIpcMainBridgeState();
   const app = Fastify({ logger: false });
   const websocketServer = new WebSocketServer({ noServer: true });
   const sockets = new Set<WebSocket>();
+  const focusedSockets = new Set<WebSocket>();
+  const notificationSockets = new Map<string, WebSocket>();
+  const rendererSocketContext = new AsyncLocalStorage<WebSocket>();
   const identityStore = new IdentityStore();
+  let closePromise: Promise<void> | null = null;
+  let browserWindowFocused: boolean | null = null;
+
+  const updateBrowserWindowFocus = (): void => {
+    const focused = focusedSockets.size > 0;
+    if (browserWindowFocused === focused) {
+      return;
+    }
+    browserWindowFocused = focused;
+    console.log(`[browser-window-focus] ${focused ? "focused" : "unfocused"}`);
+    bridgeState.setBrowserWindowFocused?.(focused);
+  };
 
   app.addHook("onClose", async () => {
     identityStore.close();
@@ -374,11 +428,76 @@ async function startIpcBridgeServer(options: ServerOptions): Promise<void> {
     }
   };
 
+  bridgeState.showBrowserNotification = (
+    notification: BrowserNotificationMessage,
+  ): boolean => {
+    const originatingSocket = rendererSocketContext.getStore();
+    const socket =
+      originatingSocket?.readyState === WebSocket.OPEN
+        ? originatingSocket
+        : Array.from(sockets).find(
+            (candidate) => candidate.readyState === WebSocket.OPEN,
+          );
+    if (!socket) {
+      return false;
+    }
+    notificationSockets.set(notification.id, socket);
+    try {
+      socket.send(
+        JSON.stringify({
+          type: "browser-notification-show",
+          notification,
+        } satisfies MainToRendererMessage),
+      );
+      console.log(
+        `[browser-notifications] forwarded ${notification.id} to originating tab`,
+      );
+      return true;
+    } catch (error) {
+      notificationSockets.delete(notification.id);
+      console.error(
+        "[browser-notifications] failed to forward notification",
+        error,
+      );
+      return false;
+    }
+  };
+
+  bridgeState.closeBrowserNotification = (notificationId: string): void => {
+    const socket = notificationSockets.get(notificationId);
+    notificationSockets.delete(notificationId);
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    try {
+      socket.send(
+        JSON.stringify({
+          type: "browser-notification-close",
+          notificationId,
+        } satisfies MainToRendererMessage),
+      );
+    } catch (error) {
+      console.error(
+        "[browser-notifications] failed to forward dismissal",
+        error,
+      );
+    }
+  };
+
   websocketServer.on("connection", (socket) => {
     sockets.add(socket);
 
     socket.on("close", () => {
       sockets.delete(socket);
+      focusedSockets.delete(socket);
+      updateBrowserWindowFocus();
+      for (const [notificationId, notificationSocket] of notificationSockets) {
+        if (notificationSocket !== socket) {
+          continue;
+        }
+        notificationSockets.delete(notificationId);
+        bridgeState.handleBrowserNotificationAction?.(notificationId, "close");
+      }
     });
 
     socket.on("message", (rawData) => {
@@ -392,6 +511,39 @@ async function startIpcBridgeServer(options: ServerOptions): Promise<void> {
 
       if (message.type === "ipc-renderer-send") {
         bridgeState.handleRendererSend?.(message.channel, message.args);
+        return;
+      }
+
+      if (message.type === "browser-notification-action") {
+        if (
+          typeof message.notificationId !== "string" ||
+          (message.action !== "click" && message.action !== "close")
+        ) {
+          return;
+        }
+        if (notificationSockets.get(message.notificationId) !== socket) {
+          return;
+        }
+        if (message.action === "close") {
+          notificationSockets.delete(message.notificationId);
+        }
+        bridgeState.handleBrowserNotificationAction?.(
+          message.notificationId,
+          message.action,
+        );
+        return;
+      }
+
+      if (message.type === "browser-window-focus-changed") {
+        if (typeof message.focused !== "boolean") {
+          return;
+        }
+        if (message.focused) {
+          focusedSockets.add(socket);
+        } else {
+          focusedSockets.delete(socket);
+        }
+        updateBrowserWindowFocus();
         return;
       }
 
@@ -448,14 +600,17 @@ async function startIpcBridgeServer(options: ServerOptions): Promise<void> {
             );
           }
         }
-        Promise.resolve(
-          bridgeState.handleRendererInvoke?.(channel, args) ??
-            Promise.reject(
-              new Error(
-                `[ipc-bridge] no ipcMain.handle for channel ${channel}`,
-              ),
+        rendererSocketContext
+          .run(socket, () =>
+            Promise.resolve(
+              bridgeState.handleRendererInvoke?.(channel, args) ??
+                Promise.reject(
+                  new Error(
+                    `[ipc-bridge] no ipcMain.handle for channel ${channel}`,
+                  ),
+                ),
             ),
-        )
+          )
           .then((result) => {
             const payload: MainToRendererMessage = {
               type: "ipc-renderer-invoke-result",
@@ -514,12 +669,55 @@ async function startIpcBridgeServer(options: ServerOptions): Promise<void> {
 
   const module = require(matches[0]!);
   module.runMainAppStartup();
+
+  return () => {
+    if (closePromise) {
+      return closePromise;
+    }
+    closePromise = (async () => {
+      bridgeState.setBrowserWindowFocused?.(false);
+      for (const socket of sockets) {
+        socket.terminate();
+      }
+      sockets.clear();
+      focusedSockets.clear();
+      notificationSockets.clear();
+      await app.close();
+      bridgeState.broadcastToRenderer = undefined;
+      bridgeState.closeBrowserNotification = undefined;
+      bridgeState.showBrowserNotification = undefined;
+      await fs.rm(uploadRoot, { recursive: true, force: true });
+    })();
+    return closePromise;
+  };
 }
 
 async function main(args: string[]) {
   const options = parseServerArgs(args);
+  const closeServer = await startIpcBridgeServer(options);
+  let shuttingDown = false;
 
-  await startIpcBridgeServer(options);
+  const shutdown = (signal: NodeJS.Signals): void => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down...`);
+    void closeServer()
+      .then(() => {
+        process.exit(0);
+      })
+      .catch((error) => {
+        console.error("Failed to shut down cleanly", error);
+        process.exit(1);
+      });
+  };
+
+  process.once("SIGINT", () => shutdown("SIGINT"));
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
 }
 
-main(process.argv.slice(2));
+void main(process.argv.slice(2)).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

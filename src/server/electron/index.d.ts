@@ -1,4 +1,5 @@
 type StubListener = (...args: unknown[]) => void;
+type BrowserNotificationAction = "click" | "close";
 declare const appBase: {
     name: string;
     isPackaged: boolean;
@@ -49,6 +50,7 @@ declare class BrowserWindow {
     constructor(...args: unknown[]);
     static getAllWindows(): BrowserWindow[];
     static getFocusedWindow(): BrowserWindow | null;
+    static setBrowserFocused(focused: boolean): void;
     static fromWebContents(webContents: {
         id?: unknown;
     } | null | undefined): BrowserWindow | null;
@@ -111,8 +113,19 @@ declare class Tray {
     constructor(...args: unknown[]);
 }
 declare class Notification {
+    private static nextId;
+    private static readonly activeNotifications;
+    static isSupported(): boolean;
+    private readonly id;
+    private readonly options;
+    private readonly emitter;
+    private closed;
     constructor(...args: unknown[]);
     show(): void;
+    close(): void;
+    on(event: string, listener: StubListener): unknown;
+    private finishClose;
+    static handleBrowserAction(notificationId: string, action: BrowserNotificationAction): void;
 }
 declare const dialog: {
     showMessageBox(...args: unknown[]): Promise<{

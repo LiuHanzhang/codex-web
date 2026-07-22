@@ -24,12 +24,27 @@ type IpcMainEvent = {
   reply: (channel: string, ...args: unknown[]) => void;
 };
 
+type BrowserNotificationAction = "click" | "close";
+
+type BrowserNotificationMessage = {
+  id: string;
+  title: string;
+  body: string;
+  requireInteraction: boolean;
+  silent: boolean;
+};
+
 type IpcMainBridgeState = {
   broadcastToRenderer?: (message: {
     type: "ipc-main-event";
     channel: string;
     args: unknown[];
   }) => void;
+  closeBrowserNotification?: (notificationId: string) => void;
+  handleBrowserNotificationAction?: (
+    notificationId: string,
+    action: BrowserNotificationAction,
+  ) => void;
   handleRendererInvoke?: (
     channel: string,
     args: unknown[],
@@ -40,6 +55,10 @@ type IpcMainBridgeState = {
     args: unknown[],
     sourceUrl?: string,
   ) => void;
+  setBrowserWindowFocused?: (focused: boolean) => void;
+  showBrowserNotification?: (
+    notification: BrowserNotificationMessage,
+  ) => boolean;
 };
 
 function getIpcMainBridgeState(): IpcMainBridgeState {
@@ -54,6 +73,10 @@ function getIpcMainBridgeState(): IpcMainBridgeState {
 
 function log(method: string, args: unknown[]): void {
   console.log(`[electron-main-stub] ${method}`, args);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 function createDeepStub(pathLabel: string): StubFunction {
@@ -395,8 +418,8 @@ class BrowserWindow {
         getURL: (): string => {
           log(`BrowserWindow#${this.id}.webContents.getURL`, []);
           return String(
-            (this.webContents.mainFrame as { url?: string } | undefined)
-              ?.url ?? "",
+            (this.webContents.mainFrame as { url?: string } | undefined)?.url ??
+              "",
           );
         },
         isDestroyed: (): boolean => this.destroyed,
@@ -438,9 +461,7 @@ class BrowserWindow {
       },
     );
 
-    BrowserWindow.allWindows.push(this);
-    BrowserWindow.focusedWindow = this;
-    return new Proxy(this, {
+    const browserWindow = new Proxy(this, {
       get: (target, prop) => {
         if (prop in target) {
           return target[prop as keyof typeof target];
@@ -448,6 +469,9 @@ class BrowserWindow {
         return createDeepStub(`BrowserWindow#${target.id}.${String(prop)}`);
       },
     });
+    BrowserWindow.allWindows.push(browserWindow);
+    BrowserWindow.focusedWindow = browserWindow;
+    return browserWindow;
   }
 
   static getAllWindows(): BrowserWindow[] {
@@ -457,13 +481,23 @@ class BrowserWindow {
 
   static getFocusedWindow(): BrowserWindow | null {
     log("BrowserWindow.getFocusedWindow", []);
-    if (
-      BrowserWindow.focusedWindow &&
-      !BrowserWindow.focusedWindow.destroyed
-    ) {
+    if (BrowserWindow.focusedWindow && !BrowserWindow.focusedWindow.destroyed) {
       return BrowserWindow.focusedWindow;
     }
-    return BrowserWindow.getAllWindows()[0] ?? null;
+    return null;
+  }
+
+  static setBrowserFocused(focused: boolean): void {
+    const previousWindow = BrowserWindow.getFocusedWindow();
+    const nextWindow = focused
+      ? (BrowserWindow.getAllWindows()[0] ?? null)
+      : null;
+    if (previousWindow === nextWindow) {
+      return;
+    }
+    BrowserWindow.focusedWindow = nextWindow;
+    previousWindow?.emitter.emit("blur");
+    nextWindow?.emitter.emit("focus");
   }
 
   static fromWebContents(
@@ -575,10 +609,19 @@ class BrowserWindow {
 
   focus(): void {
     log(`BrowserWindow#${this.id}.focus`, []);
+    const previousWindow = BrowserWindow.getFocusedWindow();
+    if (previousWindow === this) {
+      return;
+    }
     BrowserWindow.focusedWindow = this;
+    previousWindow?.emitter.emit("blur");
     this.emitter.emit("focus");
   }
 }
+
+getIpcMainBridgeState().setBrowserWindowFocused = (focused) => {
+  BrowserWindow.setBrowserFocused(focused);
+};
 
 class WebContentsView {
   constructor(...args: unknown[]) {
@@ -694,14 +737,89 @@ class Tray {
 }
 
 class Notification {
+  private static nextId = 1;
+  private static readonly activeNotifications = new Map<string, Notification>();
+
+  static isSupported(): boolean {
+    return true;
+  }
+
+  private readonly id: string;
+  private readonly options: Record<string, unknown>;
+  private readonly emitter: ReturnType<typeof createEmitterStub>;
+  private closed = false;
+
   constructor(...args: unknown[]) {
     log("new Notification", args);
+    this.id = `browser-notification-${Notification.nextId++}`;
+    this.options = isRecord(args[0]) ? args[0] : {};
+    this.emitter = createEmitterStub(`Notification#${this.id}`);
   }
 
   show(): void {
     log("Notification.show", []);
+    if (this.closed) {
+      return;
+    }
+    Notification.activeNotifications.set(this.id, this);
+    const shown =
+      getIpcMainBridgeState().showBrowserNotification?.({
+        id: this.id,
+        title:
+          typeof this.options.title === "string" ? this.options.title : "Codex",
+        body: typeof this.options.body === "string" ? this.options.body : "",
+        requireInteraction: this.options.timeoutType === "never",
+        silent: this.options.silent === true,
+      }) ?? false;
+    if (!shown) {
+      queueMicrotask(() => this.finishClose());
+    }
+  }
+
+  close(): void {
+    log("Notification.close", []);
+    if (this.closed) {
+      return;
+    }
+    getIpcMainBridgeState().closeBrowserNotification?.(this.id);
+    this.finishClose();
+  }
+
+  on(event: string, listener: StubListener): unknown {
+    return this.emitter.on(event, listener);
+  }
+
+  private finishClose(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    Notification.activeNotifications.delete(this.id);
+    this.emitter.emit("close");
+  }
+
+  static handleBrowserAction(
+    notificationId: string,
+    action: BrowserNotificationAction,
+  ): void {
+    const notification = Notification.activeNotifications.get(notificationId);
+    if (!notification || notification.closed) {
+      return;
+    }
+    if (action === "click") {
+      notification.emitter.emit("click");
+      return;
+    }
+    notification.finishClose();
   }
 }
+
+getIpcMainBridgeState().handleBrowserNotificationAction = (
+  notificationId,
+  action,
+) => {
+  Notification.handleBrowserAction(notificationId, action);
+};
 
 const dialog = {
   async showMessageBox(...args: unknown[]): Promise<{ response: number }> {
@@ -888,14 +1006,19 @@ function createSessionStub(label: string): {
     },
   };
 }
-const partitionSessions = new Map<string, ReturnType<typeof createSessionStub>>();
+const partitionSessions = new Map<
+  string,
+  ReturnType<typeof createSessionStub>
+>();
 const session = {
   defaultSession: createSessionStub("session.defaultSession"),
   fromPartition(partition: string): ReturnType<typeof createSessionStub> {
     log("session.fromPartition", [partition]);
     let partitionSession = partitionSessions.get(partition);
     if (!partitionSession) {
-      partitionSession = createSessionStub(`session.fromPartition(${partition})`);
+      partitionSession = createSessionStub(
+        `session.fromPartition(${partition})`,
+      );
       partitionSessions.set(partition, partitionSession);
     }
     return partitionSession;

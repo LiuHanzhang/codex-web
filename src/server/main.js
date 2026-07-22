@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 const node_crypto_1 = require("node:crypto");
+const node_async_hooks_1 = require("node:async_hooks");
 const promises_1 = __importDefault(require("node:fs/promises"));
 const node_os_1 = __importDefault(require("node:os"));
 const node_path_1 = __importDefault(require("node:path"));
@@ -141,7 +142,21 @@ async function startIpcBridgeServer(options) {
     const app = (0, fastify_1.default)({ logger: false });
     const websocketServer = new ws_1.WebSocketServer({ noServer: true });
     const sockets = new Set();
+    const focusedSockets = new Set();
+    const notificationSockets = new Map();
+    const rendererSocketContext = new node_async_hooks_1.AsyncLocalStorage();
     const identityStore = new identity_store_1.IdentityStore();
+    let closePromise = null;
+    let browserWindowFocused = null;
+    const updateBrowserWindowFocus = () => {
+        const focused = focusedSockets.size > 0;
+        if (browserWindowFocused === focused) {
+            return;
+        }
+        browserWindowFocused = focused;
+        console.log(`[browser-window-focus] ${focused ? "focused" : "unfocused"}`);
+        bridgeState.setBrowserWindowFocused?.(focused);
+    };
     app.addHook("onClose", async () => {
         identityStore.close();
     });
@@ -219,10 +234,58 @@ async function startIpcBridgeServer(options) {
             }
         }
     };
+    bridgeState.showBrowserNotification = (notification) => {
+        const originatingSocket = rendererSocketContext.getStore();
+        const socket = originatingSocket?.readyState === ws_1.WebSocket.OPEN
+            ? originatingSocket
+            : Array.from(sockets).find((candidate) => candidate.readyState === ws_1.WebSocket.OPEN);
+        if (!socket) {
+            return false;
+        }
+        notificationSockets.set(notification.id, socket);
+        try {
+            socket.send(JSON.stringify({
+                type: "browser-notification-show",
+                notification,
+            }));
+            console.log(`[browser-notifications] forwarded ${notification.id} to originating tab`);
+            return true;
+        }
+        catch (error) {
+            notificationSockets.delete(notification.id);
+            console.error("[browser-notifications] failed to forward notification", error);
+            return false;
+        }
+    };
+    bridgeState.closeBrowserNotification = (notificationId) => {
+        const socket = notificationSockets.get(notificationId);
+        notificationSockets.delete(notificationId);
+        if (!socket || socket.readyState !== ws_1.WebSocket.OPEN) {
+            return;
+        }
+        try {
+            socket.send(JSON.stringify({
+                type: "browser-notification-close",
+                notificationId,
+            }));
+        }
+        catch (error) {
+            console.error("[browser-notifications] failed to forward dismissal", error);
+        }
+    };
     websocketServer.on("connection", (socket) => {
         sockets.add(socket);
         socket.on("close", () => {
             sockets.delete(socket);
+            focusedSockets.delete(socket);
+            updateBrowserWindowFocus();
+            for (const [notificationId, notificationSocket] of notificationSockets) {
+                if (notificationSocket !== socket) {
+                    continue;
+                }
+                notificationSockets.delete(notificationId);
+                bridgeState.handleBrowserNotificationAction?.(notificationId, "close");
+            }
         });
         socket.on("message", (rawData) => {
             let message;
@@ -235,6 +298,33 @@ async function startIpcBridgeServer(options) {
             }
             if (message.type === "ipc-renderer-send") {
                 bridgeState.handleRendererSend?.(message.channel, message.args);
+                return;
+            }
+            if (message.type === "browser-notification-action") {
+                if (typeof message.notificationId !== "string" ||
+                    (message.action !== "click" && message.action !== "close")) {
+                    return;
+                }
+                if (notificationSockets.get(message.notificationId) !== socket) {
+                    return;
+                }
+                if (message.action === "close") {
+                    notificationSockets.delete(message.notificationId);
+                }
+                bridgeState.handleBrowserNotificationAction?.(message.notificationId, message.action);
+                return;
+            }
+            if (message.type === "browser-window-focus-changed") {
+                if (typeof message.focused !== "boolean") {
+                    return;
+                }
+                if (message.focused) {
+                    focusedSockets.add(socket);
+                }
+                else {
+                    focusedSockets.delete(socket);
+                }
+                updateBrowserWindowFocus();
                 return;
             }
             if (message.type === "workspace-directory-entries-request") {
@@ -285,8 +375,9 @@ async function startIpcBridgeServer(options) {
                         console.error("[identity] failed to record message attribution", error);
                     }
                 }
-                Promise.resolve(bridgeState.handleRendererInvoke?.(channel, args) ??
-                    Promise.reject(new Error(`[ipc-bridge] no ipcMain.handle for channel ${channel}`)))
+                rendererSocketContext
+                    .run(socket, () => Promise.resolve(bridgeState.handleRendererInvoke?.(channel, args) ??
+                    Promise.reject(new Error(`[ipc-bridge] no ipcMain.handle for channel ${channel}`))))
                     .then((result) => {
                     const payload = {
                         type: "ipc-renderer-invoke-result",
@@ -332,10 +423,51 @@ async function startIpcBridgeServer(options) {
     }
     const module = require(matches[0]);
     module.runMainAppStartup();
+    return () => {
+        if (closePromise) {
+            return closePromise;
+        }
+        closePromise = (async () => {
+            bridgeState.setBrowserWindowFocused?.(false);
+            for (const socket of sockets) {
+                socket.terminate();
+            }
+            sockets.clear();
+            focusedSockets.clear();
+            notificationSockets.clear();
+            await app.close();
+            bridgeState.broadcastToRenderer = undefined;
+            bridgeState.closeBrowserNotification = undefined;
+            bridgeState.showBrowserNotification = undefined;
+            await promises_1.default.rm(uploadRoot, { recursive: true, force: true });
+        })();
+        return closePromise;
+    };
 }
 async function main(args) {
     const options = parseServerArgs(args);
-    await startIpcBridgeServer(options);
+    const closeServer = await startIpcBridgeServer(options);
+    let shuttingDown = false;
+    const shutdown = (signal) => {
+        if (shuttingDown) {
+            return;
+        }
+        shuttingDown = true;
+        console.log(`Received ${signal}; shutting down...`);
+        void closeServer()
+            .then(() => {
+            process.exit(0);
+        })
+            .catch((error) => {
+            console.error("Failed to shut down cleanly", error);
+            process.exit(1);
+        });
+    };
+    process.once("SIGINT", () => shutdown("SIGINT"));
+    process.once("SIGTERM", () => shutdown("SIGTERM"));
 }
-main(process.argv.slice(2));
+void main(process.argv.slice(2)).catch((error) => {
+    console.error(error);
+    process.exit(1);
+});
 //# sourceMappingURL=main.js.map
