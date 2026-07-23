@@ -40,30 +40,56 @@ nix run github:0xcaff/codex-web
 
 then open <http://127.0.0.1:8214> in a browser.
 
-### shared user identity
+### running with make
 
-on the first visit, each browser must choose a unique `username`. a
-`display_name` and an `avatar_url` are optional. the current identity can be
-edited or switched later from the identity chip in the lower-left corner.
-
-new user messages are attributed to the identity selected in the browser that
-sent them. the author is shown above the message when that attribution exists;
-older messages and messages without attribution keep the original codex UI.
-switching identity only affects messages sent afterward.
-
-profiles and message attribution are stored in sqlite at
-`~/.codex-web/codex-web.sqlite`. set `CODEX_WEB_DATA_DIR` to keep the database
-somewhere else:
+build the production artifacts once, then start in the background:
 
 ```bash
-CODEX_WEB_DATA_DIR=/var/lib/codex-web codex-web --host 0.0.0.0
+npm run prepare
+make start
 ```
 
-back up the sqlite database together with any other persistent codex-web data.
-stop codex-web before copying the database file, or use sqlite's online backup
-command, so an active WAL file is included consistently. the identity feature
-is for distinguishing trusted coworkers in a shared instance; it is not
-authentication and a browser can select any username.
+use `make stop`, `make restart`, `make status`, and `make logs` to manage the
+service.
+
+### message attribution for shared sessions
+
+when several people share a codex-web instance and its Codex conversations,
+optional message attribution shows who sent each new user message. it is
+disabled by default:
+
+```bash
+CODEX_WEB_SHARED_IDENTITY=1 codex-web --host 0.0.0.0
+# or, when using the Makefile
+CODEX_WEB_SHARED_IDENTITY=1 make start
+```
+
+the setting is read at startup; restart the service after changing it. on first
+use, each browser chooses a username and optional display name and avatar. the
+selection is self-declared, and can be edited or switched later. existing
+messages without attribution keep the original UI.
+
+profiles and message attribution are stored in
+`~/.codex-web/codex-web.sqlite`. set `CODEX_WEB_DATA_DIR` to use another
+directory:
+
+```bash
+CODEX_WEB_SHARED_IDENTITY=1 \
+CODEX_WEB_DATA_DIR=/var/lib/codex-web \
+make start
+```
+
+this only adds message labels; it is not an authentication or authorization
+system. identities are self-declared, so anyone who can reach the instance can
+select or edit any username. use it only with trusted collaborators on a private
+network or VPN. the rest of the [security guidance](#security) still applies.
+
+remote instances served over plain HTTP are not a secure browser context, so
+Chrome may disable features such as transcription and notifications. prefer
+HTTPS. for trusted private-network testing only, open
+`chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add the exact origin
+(for example, `http://codex-host:8214`), enable the flag, and relaunch Chrome.
+this browser exception does not secure the connection or add authentication.
 
 ### sign in
 

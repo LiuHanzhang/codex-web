@@ -15,6 +15,7 @@ import { mountIdentityLauncher } from "./identity-launcher";
 import { messageAuthorsService, type MessageAuthor } from "./message-authors";
 import { registerMessageAuthorElement } from "./message-author-renderer";
 import { extractMessageAttribution } from "../server/message-attribution";
+import { loadRuntimeConfig } from "./runtime-config";
 import {
   BrowserDesktopNotificationService,
   BrowserNotificationController,
@@ -241,6 +242,7 @@ desktopNotifications = new BrowserDesktopNotificationService(
   browserNotifications,
 );
 let lastReportedWindowFocus: boolean | null = null;
+let sharedIdentityEnabled = false;
 
 function isBrowserWindowFocused(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
@@ -285,12 +287,12 @@ function handleIncomingMessage(message: MainToRendererMessage): void {
     return;
   }
 
-  if (message.type === "message-author-updated") {
+  if (sharedIdentityEnabled && message.type === "message-author-updated") {
     messageAuthorsService.invalidateMessage(message.messageId);
     return;
   }
 
-  if (message.type === "profile-updated") {
+  if (sharedIdentityEnabled && message.type === "profile-updated") {
     messageAuthorsService.invalidateProfile(message.username);
     void identityController.refreshProfile(message.username);
     return;
@@ -406,7 +408,9 @@ function invokeMain(channel: string, args: unknown[]): Promise<unknown> {
       requestId,
       channel,
       args,
-      username: identityController.getCurrentUsername() ?? undefined,
+      username: sharedIdentityEnabled
+        ? (identityController.getCurrentUsername() ?? undefined)
+        : undefined,
     });
   });
 }
@@ -512,17 +516,6 @@ electronShim.services = {
       version: __CODEX_APP_VERSION__,
     }),
   },
-  identity: {
-    getCurrent: () => identityController.getCurrentProfile(),
-    openProfileDialog: () => identityController.openProfileDialog(),
-    subscribe: (listener) => identityController.subscribe(listener),
-  },
-  messageAuthors: {
-    get: (messageId) => messageAuthorsService.get(messageId),
-    getCached: (messageId) => messageAuthorsService.getCached(messageId),
-    subscribe: (messageId, listener) =>
-      messageAuthorsService.subscribe(messageId, listener),
-  },
   notifications: {
     hide: (filter) => desktopNotifications.hide(filter),
     show: (notification, onAction) =>
@@ -536,6 +529,35 @@ electronShim.services = {
     snooze: () => undefined,
   },
 };
+
+function installSharedIdentityServices(): void {
+  electronShim.services = {
+    ...electronShim.services,
+    identity: {
+      getCurrent: () => identityController.getCurrentProfile(),
+      openProfileDialog: () => identityController.openProfileDialog(),
+      subscribe: (listener) => identityController.subscribe(listener),
+    },
+    messageAuthors: {
+      get: (messageId) => messageAuthorsService.get(messageId),
+      getCached: (messageId) => messageAuthorsService.getCached(messageId),
+      subscribe: (messageId, listener) =>
+        messageAuthorsService.subscribe(messageId, listener),
+    },
+  };
+}
+
+async function initializeSharedIdentity(): Promise<void> {
+  const config = await loadRuntimeConfig();
+  if (!config.features.sharedIdentity) {
+    return;
+  }
+  sharedIdentityEnabled = true;
+  installSharedIdentityServices();
+  registerMessageAuthorElement();
+  await mountIdentityLauncher();
+  await identityController.initialize();
+}
 
 const initialRoute = mapBrowserPathToInitialRoute(
   window.location.pathname,
@@ -694,10 +716,8 @@ window.addEventListener("focus", () => reportBrowserWindowFocus());
 window.addEventListener("blur", () => reportBrowserWindowFocus());
 document.addEventListener("visibilitychange", () => reportBrowserWindowFocus());
 reportBrowserWindowFocus();
-void mountIdentityLauncher();
-registerMessageAuthorElement();
-void identityController.initialize().catch((error) => {
-  console.error("[identity] failed to initialize", error);
+void initializeSharedIdentity().catch((error) => {
+  console.error("[message-attribution] failed to initialize", error);
 });
 
 export const contextBridge = {

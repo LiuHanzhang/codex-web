@@ -21,10 +21,12 @@ import { glob } from "glob";
 import { IdentityStore } from "./identity-store";
 import { registerIdentityRoutes } from "./identity-routes";
 import { extractMessageAttribution } from "./message-attribution";
+import { isSharedIdentityEnabled } from "./config";
 
 type ServerOptions = {
   host: string;
   port: number;
+  sharedIdentity: boolean;
 };
 
 type BrowserNotificationAction = "click" | "close";
@@ -177,6 +179,9 @@ function printUsage(): void {
       "  --host 127.0.0.1",
       "  --port 8214",
       "",
+      "Environment:",
+      "  CODEX_WEB_SHARED_IDENTITY=1  Enable shared-session message attribution (default: off)",
+      "",
       "Examples:",
       "  yarn server",
       "  yarn server --port 9000",
@@ -219,6 +224,7 @@ function parseServerArgs(args: string[]): ServerOptions {
   return {
     host: parsed.values.host ?? "127.0.0.1",
     port: parsed.values.port ? parsePort(parsed.values.port) : 8214,
+    sharedIdentity: isSharedIdentityEnabled(),
   };
 }
 
@@ -315,7 +321,7 @@ async function startIpcBridgeServer(
   const focusedSockets = new Set<WebSocket>();
   const notificationSockets = new Map<string, WebSocket>();
   const rendererSocketContext = new AsyncLocalStorage<WebSocket>();
-  const identityStore = new IdentityStore();
+  const identityStore = options.sharedIdentity ? new IdentityStore() : null;
   let closePromise: Promise<void> | null = null;
   let browserWindowFocused: boolean | null = null;
 
@@ -330,7 +336,7 @@ async function startIpcBridgeServer(
   };
 
   app.addHook("onClose", async () => {
-    identityStore.close();
+    identityStore?.close();
   });
 
   await app.register(fastifyMultipart, {
@@ -369,15 +375,26 @@ async function startIpcBridgeServer(
     return reply.send({ files });
   });
 
-  registerIdentityRoutes(app, {
-    identityStore,
-    onProfileUpdated(username) {
-      bridgeState.broadcastToRenderer?.({
-        type: "profile-updated",
-        username,
-      });
-    },
+  app.get("/__backend/config", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+    return {
+      features: {
+        sharedIdentity: options.sharedIdentity,
+      },
+    };
   });
+
+  if (identityStore) {
+    registerIdentityRoutes(app, {
+      identityStore,
+      onProfileUpdated(username) {
+        bridgeState.broadcastToRenderer?.({
+          type: "profile-updated",
+          username,
+        });
+      },
+    });
+  }
 
   await app.register(fastifyStatic, {
     root: "/",
@@ -577,7 +594,7 @@ async function startIpcBridgeServer(
 
       if (message.type === "ipc-renderer-invoke") {
         const { channel, requestId, args, username } = message;
-        if (username) {
+        if (identityStore && username) {
           try {
             const attribution = extractMessageAttribution(channel, args);
             if (
@@ -639,6 +656,9 @@ async function startIpcBridgeServer(
 
   await app.listen({ host: options.host, port: options.port });
   console.log(`IPC bridge listening at ws://${options.host}:${options.port}`);
+  console.log(
+    `[message-attribution] ${options.sharedIdentity ? "enabled" : "disabled"}`,
+  );
 
   ensureElectronLikeProcessContext();
   installModuleAliasHook();

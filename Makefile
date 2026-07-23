@@ -4,6 +4,7 @@ SHELL := /bin/sh
 APP_NAME := codex-web
 HOST ?= 0.0.0.0
 PORT ?= 8214
+CODEX_WEB_SHARED_IDENTITY ?= 0
 
 VAR_DIR := $(CURDIR)/var
 RUN_DIR := $(VAR_DIR)/run
@@ -24,6 +25,8 @@ help:
 	@echo "  make status   Show service status"
 	@echo "  make logs     Follow the service log"
 	@echo "  make clean    Stop and remove logs and runtime cache"
+	@echo
+	@echo "Optional: set CODEX_WEB_SHARED_IDENTITY=1 to enable shared-session message attribution."
 	@echo
 	@echo "Run 'npm run prepare' once before the first start."
 
@@ -54,6 +57,7 @@ start:
 	echo "[$$(date '+%Y-%m-%d %H:%M:%S')] starting $(APP_NAME) on $(HOST):$(PORT)" >> "$(LOG_FILE)"; \
 	NODE_ENV=production \
 	CODEX_WEB_QUIET=1 \
+	CODEX_WEB_SHARED_IDENTITY="$(CODEX_WEB_SHARED_IDENTITY)" \
 	CODEX_CLI_PATH="$$codex_cli" \
 	TMPDIR="$(CACHE_DIR)" \
 	nohup node "$(SERVER_ENTRY)" --host "$(HOST)" --port "$(PORT)" >> "$(LOG_FILE)" 2>&1 < /dev/null & \
