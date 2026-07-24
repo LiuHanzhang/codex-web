@@ -146,7 +146,8 @@ describe("extractMessageAttribution", () => {
       url: "vscode://codex/thread-follower-steer-turn-for-host",
       body: {
         conversationId: "thread-2",
-        restoreMessage: { id: "message-5" },
+        clientUserMessageId: "message-5",
+        restoreMessage: { id: "restore-message" },
       },
       expected: { messageId: "message-5", threadId: "thread-2" },
     },

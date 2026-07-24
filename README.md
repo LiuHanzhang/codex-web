@@ -50,7 +50,9 @@ make start
 ```
 
 use `make stop`, `make restart`, `make status`, and `make logs` to manage the
-service.
+service. `make start` listens on `127.0.0.1` by default; set
+`HOST=0.0.0.0` explicitly only when the instance should be reachable from a
+trusted network.
 
 ### message attribution for shared sessions
 
@@ -61,7 +63,7 @@ disabled by default:
 ```bash
 CODEX_WEB_SHARED_IDENTITY=1 codex-web --host 0.0.0.0
 # or, when using the Makefile
-CODEX_WEB_SHARED_IDENTITY=1 make start
+CODEX_WEB_SHARED_IDENTITY=1 HOST=0.0.0.0 make start
 ```
 
 the setting is read at startup; restart the service after changing it. on first
@@ -76,6 +78,7 @@ directory:
 ```bash
 CODEX_WEB_SHARED_IDENTITY=1 \
 CODEX_WEB_DATA_DIR=/var/lib/codex-web \
+HOST=0.0.0.0 \
 make start
 ```
 
@@ -85,8 +88,8 @@ select or edit any username. use it only with trusted collaborators on a private
 network or VPN. the rest of the [security guidance](#security) still applies.
 
 remote instances served over plain HTTP are not a secure browser context, so
-Chrome may disable features such as transcription and notifications. prefer
-HTTPS. for trusted private-network testing only, open
+Chrome may disable features such as transcription. prefer HTTPS. for trusted
+private-network testing only, open
 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add the exact origin
 (for example, `http://codex-host:8214`), enable the flag, and relaunch Chrome.
 this browser exception does not secure the connection or add authentication.

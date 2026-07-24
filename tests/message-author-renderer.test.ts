@@ -45,6 +45,7 @@ describe("message author element", () => {
 
   it("renders an author and removes a failed optional avatar", async () => {
     const element = document.createElement("codex-web-message-author");
+    element.style.display = "none";
     document.body.append(element);
     const service = {
       get: vi.fn(async () =>

@@ -64,7 +64,7 @@
      } = e,
      C = a === void 0 ? !1 : a,
      w = o === void 0 ? !1 : o,
-@@ -247452,16 +247453,29 @@
+@@ -247452,16 +247453,30 @@
      : (Me = t[97]);
    let Ne;
    return (
@@ -81,6 +81,7 @@
 +              ? null
 +              : (0, b6.jsx)(`codex-web-message-author`, {
 +                  "message-id": codexWebMessageId,
++                  style: { display: `none` },
 +                }),
 +            xe,
 +            Se,
@@ -125,7 +126,7 @@
                      id: ra(e.turnSearchKey, `${n}:user`),
 --- a/webview/assets/thread-user-message-navigation-rail-CxqYfUAo.js
 +++ b/webview/assets/thread-user-message-navigation-rail-CxqYfUAo.js
-@@ -193,6 +193,12 @@
+@@ -193,6 +193,13 @@
          "data-thread-user-message-navigation-tooltip-preview": !0,
          className: `w-80 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl bg-token-dropdown-background/95 p-2 text-sm leading-5 text-token-foreground shadow-xl-spread ring-[0.5px] ring-token-border backdrop-blur-sm`,
          children: [
@@ -135,6 +136,7 @@
 +            : (0, Z.jsx)(`codex-web-message-author`, {
 +                "message-id": i.messageId,
 +                variant: `preview`,
++                style: { display: `none` },
 +              }),
            a.length > 0
              ? (0, Z.jsx)(`div`, {

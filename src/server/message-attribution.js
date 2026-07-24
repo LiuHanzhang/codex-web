@@ -97,7 +97,7 @@ function extractLegacyFetchAttribution(message) {
         case "vscode://codex/thread-follower-start-turn-for-host":
             return attribution(nestedRecord(body, "turnStartParams")?.clientUserMessageId, threadId);
         case "vscode://codex/thread-follower-steer-turn-for-host":
-            return attribution(nestedRecord(body, "restoreMessage")?.id ?? body.clientUserMessageId, threadId);
+            return attribution(body.clientUserMessageId ?? nestedRecord(body, "restoreMessage")?.id, threadId);
         default:
             return null;
     }

@@ -14,17 +14,7 @@ import { identityController, type UserProfile } from "./identity";
 import { mountIdentityLauncher } from "./identity-launcher";
 import { messageAuthorsService, type MessageAuthor } from "./message-authors";
 import { registerMessageAuthorElement } from "./message-author-renderer";
-import { extractMessageAttribution } from "../server/message-attribution";
 import { loadRuntimeConfig } from "./runtime-config";
-import {
-  BrowserDesktopNotificationService,
-  BrowserNotificationController,
-  type BrowserNotificationAction,
-  type BrowserNotificationMessage,
-  type DesktopNotification,
-  type DesktopNotificationFilter,
-  type DesktopNotificationResult,
-} from "./notifications";
 
 type IpcListener = (event: unknown, ...args: unknown[]) => void;
 
@@ -46,15 +36,6 @@ type RendererToMainMessage =
       requestId: string;
       directoryPath: string | null;
       directoriesOnly: boolean;
-    }
-  | {
-      type: "browser-notification-action";
-      notificationId: string;
-      action: BrowserNotificationAction;
-    }
-  | {
-      type: "browser-window-focus-changed";
-      focused: boolean;
     };
 
 type MainToRendererMessage =
@@ -94,14 +75,6 @@ type MainToRendererMessage =
   | {
       type: "profile-updated";
       username: string;
-    }
-  | {
-      type: "browser-notification-show";
-      notification: BrowserNotificationMessage;
-    }
-  | {
-      type: "browser-notification-close";
-      notificationId: string;
     };
 
 const RECONNECT_DELAY_MS = 1_000;
@@ -164,13 +137,6 @@ type ElectronShimState = {
         listener: (author: MessageAuthor | null) => void,
       ) => () => void;
     };
-    notifications?: {
-      hide: (filter: DesktopNotificationFilter) => void;
-      show: (
-        notification: DesktopNotification,
-        onAction: (result: DesktopNotificationResult) => void,
-      ) => void;
-    };
     workspaceFiles?: ElectronWorkspaceFiles;
     requestUserInputAutoResolution?: {
       recordConversationActivity?: (args: {
@@ -225,40 +191,7 @@ const pendingDirectoryEntries = new Map<
   }
 >();
 const rendererListeners = new Map<string, Set<IpcListener>>();
-let desktopNotifications: BrowserDesktopNotificationService;
-const browserNotifications = new BrowserNotificationController(
-  (notificationId, action) => {
-    if (desktopNotifications.handleAction(notificationId, action)) {
-      return;
-    }
-    enqueueMessage({
-      type: "browser-notification-action",
-      notificationId,
-      action,
-    });
-  },
-);
-desktopNotifications = new BrowserDesktopNotificationService(
-  browserNotifications,
-);
-let lastReportedWindowFocus: boolean | null = null;
 let sharedIdentityEnabled = false;
-
-function isBrowserWindowFocused(): boolean {
-  return document.visibilityState === "visible" && document.hasFocus();
-}
-
-function reportBrowserWindowFocus(force = false): void {
-  const focused = isBrowserWindowFocused();
-  if (!force && lastReportedWindowFocus === focused) {
-    return;
-  }
-  lastReportedWindowFocus = focused;
-  enqueueMessage({
-    type: "browser-window-focus-changed",
-    focused,
-  });
-}
 
 function unimplemented(method: string): never {
   debugger;
@@ -277,16 +210,6 @@ export function emitRendererEvent(channel: string, args: unknown[]): void {
 }
 
 function handleIncomingMessage(message: MainToRendererMessage): void {
-  if (message.type === "browser-notification-show") {
-    browserNotifications.show(message.notification);
-    return;
-  }
-
-  if (message.type === "browser-notification-close") {
-    browserNotifications.close(message.notificationId);
-    return;
-  }
-
   if (sharedIdentityEnabled && message.type === "message-author-updated") {
     messageAuthorsService.invalidateMessage(message.messageId);
     return;
@@ -363,7 +286,6 @@ function ensureSocket(): void {
     `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/__backend/ipc`,
   );
   socket.addEventListener("open", () => {
-    reportBrowserWindowFocus(true);
     flushOutboundQueue();
   });
   socket.addEventListener("message", (event) => {
@@ -397,9 +319,6 @@ function nextRequestId(): string {
 }
 
 function invokeMain(channel: string, args: unknown[]): Promise<unknown> {
-  if (extractMessageAttribution(channel, args)) {
-    browserNotifications.requestPermission();
-  }
   const requestId = nextRequestId();
   return new Promise((resolve, reject) => {
     pendingInvokes.set(requestId, { resolve, reject });
@@ -515,11 +434,6 @@ electronShim.services = {
       systemVersion: null,
       version: __CODEX_APP_VERSION__,
     }),
-  },
-  notifications: {
-    hide: (filter) => desktopNotifications.hide(filter),
-    show: (notification, onAction) =>
-      desktopNotifications.show(notification, onAction),
   },
   workspaceFiles: electronShim.services?.workspaceFiles ?? {},
   requestUserInputAutoResolution: {
@@ -712,10 +626,6 @@ export const ipcRenderer = {
 };
 
 ensureSocket();
-window.addEventListener("focus", () => reportBrowserWindowFocus());
-window.addEventListener("blur", () => reportBrowserWindowFocus());
-document.addEventListener("visibilitychange", () => reportBrowserWindowFocus());
-reportBrowserWindowFocus();
 void initializeSharedIdentity().catch((error) => {
   console.error("[message-attribution] failed to initialize", error);
 });
